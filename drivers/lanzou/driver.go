@@ -184,6 +184,21 @@ func (d *LanZou) Rename(ctx context.Context, srcObj model.Obj, newName string) (
 			srcObj.(*FileOrFolder).NameAll = newName
 			return srcObj, nil
 		}
+		// 2026-12: folder rename via task=4 (verified from web UI capture)
+		_, err := d.doupload(func(req *resty.Request) {
+			req.SetContext(ctx)
+			req.SetFormData(map[string]string{
+				"task": "4",
+				"folder_id": srcObj.GetID(),
+				"folder_name": newName,
+				"folder_description": "",
+			})
+		}, nil)
+		if err != nil {
+			return nil, err
+		}
+		srcObj.(*FileOrFolder).Name = newName
+		return srcObj, nil
 	}
 	return nil, errs.NotSupport
 }
