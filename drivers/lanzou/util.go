@@ -461,9 +461,9 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 			ajaxUrl = d.ShareUrl + matches[0][1:len(matches[0])-1]
 		}
 		var resp FileShareInfoAndUrlResp[string]
-		_, err = d.post(ajaxUrl, func(req *resty.Request) { req.SetFormData(param) }, &resp)
-		if err != nil {
-			return nil, err
+		_, err2 := d.post(ajaxUrl, func(req *resty.Request) { req.SetFormData(param) }, &resp)
+		if err2 != nil {
+			return nil, err2
 		}
 		file.NameAll = resp.Inf
 		file.Pwd = pwd
