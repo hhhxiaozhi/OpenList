@@ -314,6 +314,9 @@ var findFileIDReg = regexp.MustCompile(`'/ajax(?:file|m)\.php\?file=(\d+)'`)
 // 2026-11+ new structure: absolute ajax url + sign var embedded in share page
 var findAjaxUrlReg = regexp.MustCompile(`url\s*:\s*'(https?://[^']*ajax(?:file|m)\.php\?file=\d+)'`)
 var findSignReg = regexp.MustCompile(`isngis\s*=\s*'([^']+)'`)
+// 2026-12 mobile structure: /tp/ transition page + vidksek sign
+var findTpLinkReg = regexp.MustCompile(`link\.href\s*=\s*'(/tp/[^']+)'`)
+var findVidksekReg = regexp.MustCompile(`vidksek\s*=\s*'([^']+)'`)
 
 // 2026-10 改版：文件页将下载参数移入 /fn? 内页，接口变为 apifile 绝对地址并携带签名
 var (
@@ -469,8 +472,42 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 		file.Pwd = pwd
 		baseUrl = resp.GetBaseUrl()
 		downloadUrl = resp.GetDownloadUrl()
+} else if tpMatches := findTpLinkReg.FindStringSubmatch(sharePageData); len(tpMatches) == 2 {
+		// 2026-12 mobile structure: /tp/ transition page with vidksek sign + absolute ajax url
+		tpData, tpErr := d.get(fmt.Sprint(d.ShareUrl, tpMatches[1]), nil)
+		if tpErr != nil {
+			return nil, tpErr
+		}
+		tpDataStr := RemoveJSComment(RemoveNotes(string(tpData)))
+		ajaxMatches := findAjaxUrlReg.FindStringSubmatch(tpDataStr)
+		signAll := findVidksekReg.FindAllStringSubmatch(tpDataStr, -1)
+		if len(signAll) == 0 {
+			signAll = findSignReg.FindAllStringSubmatch(tpDataStr, -1)
+		}
+		if len(ajaxMatches) != 2 || len(signAll) == 0 {
+			log.Errorf("lanzou: err => not find tp page param ,data => %s\n", tpDataStr)
+			return nil, fmt.Errorf("not find file page param")
+		}
+		if strings.Contains(tpDataStr, `id="pwd"`) && pwd == "" {
+			return nil, fmt.Errorf("file needs share password, please set share_password in storage config")
+		}
+		var resp FileShareInfoAndUrlResp[string]
+		param = map[string]string{
+			"action": "downprocess",
+			"sign":   signAll[len(signAll)-1][1],
+			"p":      pwd,
+			"kd":     "1",
+		}
+		_, tpErr = d.post(ajaxMatches[1], func(req *resty.Request) { req.SetFormData(param) }, &resp)
+		if tpErr != nil {
+			return nil, tpErr
+		}
+		file.NameAll = resp.Inf
+		baseUrl = resp.GetBaseUrl()
+		downloadUrl = resp.GetDownloadUrl()
 	} else {
 		urlpaths := findDownPageParamReg.FindStringSubmatch(sharePageData)
+
 		if len(urlpaths) == 2 {
 			// old structure: iframe inner page
 			data, err := d.get(fmt.Sprint(d.ShareUrl, urlpaths[1]), nil)
