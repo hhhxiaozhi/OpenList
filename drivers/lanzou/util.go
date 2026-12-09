@@ -429,6 +429,8 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 		file        FileOrFolderByShareUrl
 	)
 
+	// keep raw copy: RemoveJSComment destroys https:// URLs inside page JS
+	rawSharePage := sharePageData
 	// 删除注释
 	sharePageData = RemoveNotes(sharePageData)
 	sharePageData = RemoveJSComment(sharePageData)
@@ -440,8 +442,8 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 			return nil, err
 		}
 		// 2026-11+ new version first: absolute ajax url + isngis sign (last assignment)
-		ajaxMatches := findAjaxUrlReg.FindStringSubmatch(sharePageData)
-		signAll := findSignReg.FindAllStringSubmatch(sharePageData, -1)
+		ajaxMatches := findAjaxUrlReg.FindStringSubmatch(rawSharePage)
+		signAll := findSignReg.FindAllStringSubmatch(rawSharePage, -1)
 		var ajaxUrl string
 		if len(ajaxMatches) == 2 && len(signAll) > 0 {
 			ajaxUrl = ajaxMatches[1]
@@ -478,7 +480,7 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 		if tpErr != nil {
 			return nil, tpErr
 		}
-		tpDataStr := RemoveJSComment(RemoveNotes(string(tpData)))
+		tpDataStr := RemoveNotes(string(tpData))
 		ajaxMatches := findAjaxUrlReg.FindStringSubmatch(tpDataStr)
 		signAll := findVidksekReg.FindAllStringSubmatch(tpDataStr, -1)
 		if len(signAll) == 0 {
@@ -538,8 +540,8 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 			downloadUrl = resp.GetDownloadUrl()
 		} else {
 			// 2026-11+ new structure: no iframe, absolute ajax url + sign in share page
-			ajaxMatches := findAjaxUrlReg.FindStringSubmatch(sharePageData)
-			signAll := findSignReg.FindAllStringSubmatch(sharePageData, -1)
+			ajaxMatches := findAjaxUrlReg.FindStringSubmatch(rawSharePage)
+			signAll := findSignReg.FindAllStringSubmatch(rawSharePage, -1)
 			if len(ajaxMatches) == 2 && len(signAll) > 0 {
 				var resp FileShareInfoAndUrlResp[string]
 				param = map[string]string{
