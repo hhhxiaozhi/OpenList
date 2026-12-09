@@ -1,0 +1,60 @@
+name: Android arm64 Build Only
+
+on:
+  workflow_dispatch:
+
+env:
+  FRONTEND_REPO: hhhxiaozhi/OpenList-Frontend
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Download frontend from edge release
+        run: |
+          ASSETS_JSON=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/${FRONTEND_REPO}/releases/tags/edge")
+          DIST_URL=$(echo "$ASSETS_JSON" | grep -oE '"browser_download_url": *"[^"]*openlist-frontend-dist-v[0-9][^"]*\.tar\.gz"' | head -n 1 | grep -oE 'https[^"]*\.tar\.gz')
+          if [ -z "$DIST_URL" ]; then
+            echo "ERROR: no frontend dist asset found"
+            echo "$ASSETS_JSON" | grep -oE '"name": *"[^"]*"' | head -n 10
+            exit 1
+          fi
+          echo "Frontend dist URL: $DIST_URL"
+          curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/octet-stream" \
+            "$DIST_URL" -o dist.tar.gz
+          rm -rf public/dist && mkdir -p public/dist
+          tar -zxf dist.tar.gz -C public/dist
+          rm -f dist.tar.gz
+          ls -la public/dist/
+
+      - name: Setup Android NDK
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r26b-linux.zip
+          unzip -q android-ndk-r26b-linux.zip
+          rm android-ndk-r26b-linux.zip
+
+      - name: Build Android arm64
+        run: |
+          mkdir -p build
+          export GOOS=android
+          export GOARCH=arm64
+          export CGO_ENABLED=1
+          export CC="${GITHUB_WORKSPACE}/android-ndk-r26b/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          go build -o ./build/openlist-android-arm64 -tags=jsoniter .
+          ${GITHUB_WORKSPACE}/android-ndk-r26b/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip ./build/openlist-android-arm64
+          ls -lh ./build/openlist-android-arm64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openlist-android-arm64
+          path: ./build/openlist-android-arm64
