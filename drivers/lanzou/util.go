@@ -500,7 +500,16 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 			"p":      pwd,
 			"kd":     "1",
 		}
-		_, tpErr = d.post(ajaxMatches[1], func(req *resty.Request) { req.SetFormData(param) }, &resp)
+		_, tpErr = d.post(ajaxMatches[1], func(req *resty.Request) {
+			req.SetFormData(param)
+			// browser XHR form: CDN rejects posts without these
+			req.SetHeaders(map[string]string{
+				"Origin":                d.ShareUrl,
+				"X-Requested-With":      "XMLHttpRequest",
+				"Referer":               fmt.Sprint(d.ShareUrl, "/", shareID),
+				"Accept":                "application/json, text/javascript, */*; q=0.01",
+			})
+		}, &resp)
 		if tpErr != nil {
 			return nil, tpErr
 		}
