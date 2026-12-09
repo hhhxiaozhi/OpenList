@@ -510,7 +510,7 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 					"sign":   signAll[len(signAll)-1][1],
 					"kd":     "1",
 				}
-				_, err = d.post(ajaxMatches[1], func(req *resty.Request) { req.SetFormData(param) }, &resp)
+				_, err := d.post(ajaxMatches[1], func(req *resty.Request) { req.SetFormData(param) }, &resp)
 				if err != nil {
 					return nil, err
 				}
