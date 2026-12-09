@@ -115,11 +115,8 @@ func (d *LanZou) request(url string, method string, callback base.ReqCallback, u
 
 		// 下载直链时需要加 down_ip=1
 		if strings.Contains(url, "/file/") {
-			cookie := d.Cookie
-			if cookie != "" {
-				cookie += "; "
-			}
-			cookie += "down_ip=1"
+			// 2026-11+ do not send login cookie to download domain (cross-site rejected)
+			cookie := "down_ip=1"
 			if vs != "" {
 				cookie += "; acw_sc__v2=" + vs
 			}
@@ -314,6 +311,9 @@ var findDownPageParamReg = regexp.MustCompile(`<iframe.*?src="(.+?)"`)
 
 // 获取文件ID
 var findFileIDReg = regexp.MustCompile(`'/ajax(?:file|m)\.php\?file=(\d+)'`)
+// 2026-11+ new structure: absolute ajax url + sign var embedded in share page
+var findAjaxUrlReg = regexp.MustCompile(`url\s*:\s*'(https?://[^']*ajax(?:file|m)\.php\?file=\d+)'`)
+var findSignReg = regexp.MustCompile(`isngis\s*=\s*'([^']+)'`)
 
 // 2026-10 改版：文件页将下载参数移入 /fn? 内页，接口变为 apifile 绝对地址并携带签名
 var (
@@ -436,17 +436,30 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 		if err != nil {
 			return nil, err
 		}
-		param, err := htmlJsonToMap(sharePageData)
-		if err != nil {
-			return nil, err
+		// 2026-11+ new version first: absolute ajax url + isngis sign (last assignment)
+		ajaxMatches := findAjaxUrlReg.FindStringSubmatch(sharePageData)
+		signAll := findSignReg.FindAllStringSubmatch(sharePageData, -1)
+		var ajaxUrl string
+		if len(ajaxMatches) == 2 && len(signAll) > 0 {
+			ajaxUrl = ajaxMatches[1]
+			param = map[string]string{
+				"action": "downprocess",
+				"sign":   signAll[len(signAll)-1][1],
+				"kd":     "1",
+				"p":      pwd,
+			}
+		} else {
+			param, err = htmlJsonToMap(sharePageData)
+			if err != nil {
+				return nil, err
+			}
+			param["p"] = pwd
+			matches := findFileIDReg.FindStringSubmatch(sharePageData)
+			if len(matches) < 2 {
+				return nil, fmt.Errorf("not find file id")
+			}
+			ajaxUrl = d.ShareUrl + matches[0][1:len(matches[0])-1]
 		}
-		param["p"] = pwd
-
-		matches := findFileIDReg.FindStringSubmatch(sharePageData)
-		if len(matches) < 2 {
-			return nil, fmt.Errorf("not find file id")
-		}
-		ajaxUrl := d.ShareUrl + matches[0][1:len(matches[0])-1]
 		var resp FileShareInfoAndUrlResp[string]
 		_, err = d.post(ajaxUrl, func(req *resty.Request) { req.SetFormData(param) }, &resp)
 		if err != nil {
@@ -458,37 +471,57 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 		downloadUrl = resp.GetDownloadUrl()
 	} else {
 		urlpaths := findDownPageParamReg.FindStringSubmatch(sharePageData)
-		if len(urlpaths) != 2 {
-			log.Errorf("lanzou: err => not find file page param ,data => %s\n", sharePageData)
-			return nil, fmt.Errorf("not find file page param")
-		}
-		data, err := d.get(fmt.Sprint(d.ShareUrl, urlpaths[1]), nil)
-		if err != nil {
-			return nil, err
-		}
-		nextPageData := RemoveNotes(string(data))
-
-		var resp FileShareInfoAndUrlResp[int]
-		matches := findFileIDReg.FindStringSubmatch(nextPageData)
-		if len(matches) >= 2 {
-			// 旧版结构：相对路径 /ajaxm.php?file=N
-			param, err = htmlJsonToMap(nextPageData)
+		if len(urlpaths) == 2 {
+			// old structure: iframe inner page
+			data, err := d.get(fmt.Sprint(d.ShareUrl, urlpaths[1]), nil)
 			if err != nil {
 				return nil, err
 			}
-			ajaxUrl := d.ShareUrl + matches[0][1:len(matches[0])-1]
-			_, err = d.post(ajaxUrl, func(req *resty.Request) { req.SetFormData(param) }, &resp)
-		} else if fnUrl, fnForm, ferr := parseFnPage(nextPageData); ferr == nil {
-			// 2026-10 改版结构：/fn? 内页携带 apifile 绝对地址与签名参数
-			_, err = d.post(fnUrl, func(req *resty.Request) { req.SetFormData(fnForm) }, &resp)
+			nextPageData := RemoveNotes(string(data))
+			var resp FileShareInfoAndUrlResp[int]
+			matches := findFileIDReg.FindStringSubmatch(nextPageData)
+			if len(matches) >= 2 {
+				// old: relative /ajaxm.php?file=N
+				param, err = htmlJsonToMap(nextPageData)
+				if err != nil {
+					return nil, err
+				}
+				ajaxUrl := d.ShareUrl + matches[0][1:len(matches[0])-1]
+				_, err = d.post(ajaxUrl, func(req *resty.Request) { req.SetFormData(param) }, &resp)
+			} else if fnUrl, fnForm, ferr := parseFnPage(nextPageData); ferr == nil {
+				// 2026-10 structure: /fn? inner page
+				_, err = d.post(fnUrl, func(req *resty.Request) { req.SetFormData(fnForm) }, &resp)
+			} else {
+				return nil, fmt.Errorf("not find file id")
+			}
+			if err != nil {
+				return nil, err
+			}
+			baseUrl = resp.GetBaseUrl()
+			downloadUrl = resp.GetDownloadUrl()
 		} else {
-			return nil, fmt.Errorf("not find file id")
+			// 2026-11+ new structure: no iframe, absolute ajax url + sign in share page
+			ajaxMatches := findAjaxUrlReg.FindStringSubmatch(sharePageData)
+			signAll := findSignReg.FindAllStringSubmatch(sharePageData, -1)
+			if len(ajaxMatches) == 2 && len(signAll) > 0 {
+				var resp FileShareInfoAndUrlResp[string]
+				param = map[string]string{
+					"action": "downprocess",
+					"sign":   signAll[len(signAll)-1][1],
+					"kd":     "1",
+				}
+				_, err = d.post(ajaxMatches[1], func(req *resty.Request) { req.SetFormData(param) }, &resp)
+				if err != nil {
+					return nil, err
+				}
+				file.NameAll = resp.Inf
+				baseUrl = resp.GetBaseUrl()
+				downloadUrl = resp.GetDownloadUrl()
+			} else {
+				log.Errorf("lanzou: err => not find file page param ,data => %s\n", sharePageData)
+				return nil, fmt.Errorf("not find file page param")
+			}
 		}
-		if err != nil {
-			return nil, err
-		}
-		baseUrl = resp.GetBaseUrl()
-		downloadUrl = resp.GetDownloadUrl()
 
 		names := nameFindReg.FindStringSubmatch(sharePageData)
 		if len(names) > 1 {
@@ -515,17 +548,32 @@ func (d *LanZou) getFilesByShareUrl(shareID, pwd string, sharePageData string) (
 	)
 	var vs string
 	var bodyStr string
+	var acwCookies []string
 	for i := 0; i < 3; i++ {
+		cookieStr := "down_ip=1"
+		if len(acwCookies) > 0 {
+			cookieStr = strings.Join(acwCookies, "; ") + "; " + cookieStr
+		}
+		if vs != "" {
+			cookieStr += "; acw_sc__v2=" + vs
+		}
 		res, err = base.NoRedirectClient.R().SetHeaders(map[string]string{
-			"accept-language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6",
-			"Referer":         baseUrl,
+			"accept-language":           "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6",
+			"Referer":                   fmt.Sprint(d.ShareUrl, "/", shareID),
+			"Upgrade-Insecure-Requests": "1",
+			"Sec-Fetch-Dest":            "document",
+			"Sec-Fetch-Mode":            "navigate",
+			"Sec-Fetch-Site":            "cross-site",
+			"Sec-Fetch-User":            "?1",
 		}).SetDoNotParseResponse(true).
-			SetCookie(&http.Cookie{
-				Name:  "acw_sc__v2",
-				Value: vs,
-			}).SetHeader("cookie", "down_ip=1").Get(downloadUrl)
+			SetHeader("cookie", cookieStr).Get(downloadUrl)
 		if err != nil {
 			return nil, err
+		}
+		for _, c := range res.Cookies() {
+			if c.Name == "acw_tc" || c.Name == "cdn_sec_tc" {
+				acwCookies = append(acwCookies, c.Name+"="+c.Value)
+			}
 		}
 
 		if res.StatusCode() == 302 {
